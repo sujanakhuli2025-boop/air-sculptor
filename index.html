@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Precision Index Air Sculptor Pro</title>
+    
+    <!-- MediaPipe & Camera Utilities -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --glass-bg: rgba(8, 8, 12, 0.85);
+            --glass-border: rgba(255, 255, 255, 0.06);
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #030305;
+            color: #fff;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+        }
+
+        #workspace {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        video, canvas {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror view */
+        }
+
+        video {
+            opacity: 0.08;
+            mix-blend-mode: lighten;
+            pointer-events: none;
+            z-index: 1;
+        }
+
+        #paintCanvas { z-index: 2; }
+        #uiCanvas { z-index: 3; pointer-events: none; }
+
+        /* Floating Status HUD */
+        #hud {
+            position: absolute;
+            top: 40px;
+            left: 40px;
+            z-index: 10;
+            background: var(--glass-bg);
+            backdrop-filter: blur(30px);
+            -webkit-backdrop-filter: blur(30px);
+            border: 1px solid var(--glass-border);
+            padding: 16px 28px;
+            border-radius: 20px;
+            box-shadow: 0 30px 60px rgba(0,0,0,0.4);
+            display: flex;
+            align-items: center;
+            gap: 20px;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #ffcc00;
+            box-shadow: 0 0 12px #ffcc00;
+            transition: all 0.3s ease;
+        }
+
+        .hud-meta { display: flex; flex-direction: column; }
+        .hud-title { font-size: 10px; text-transform: uppercase; letter-spacing: 2px; color: rgba(255,255,255,0.4); }
+        .hud-value { font-size: 16px; font-weight: 600; text-transform: uppercase; }
+
+        /* Controls Dock */
+        #dock {
+            position: absolute;
+            bottom: 45px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            background: var(--glass-bg);
+            backdrop-filter: blur(30px);
+            -webkit-backdrop-filter: blur(30px);
+            border: 1px solid var(--glass-border);
+            padding: 14px 36px;
+            border-radius: 100px;
+            display: flex;
+            gap: 40px;
+            align-items: center;
+            box-shadow: 0 40px 80px rgba(0, 0, 0, 0.6);
+        }
+
+        .control-item { display: flex; align-items: center; gap: 14px; }
+        .control-item label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 1.5px; color: rgba(255,255,255,0.5); }
+
+        .color-selector {
+            position: relative;
+            width: 36px; height: 36px;
+            border-radius: 50%; overflow: hidden;
+            border: 2px solid rgba(255,255,255,0.15);
+        }
+
+        input[type="color"] { position: absolute; top: -10px; left: -10px; width: 56px; height: 56px; cursor: pointer; background: none; border: none; }
+        input[type="range"] { -webkit-appearance: none; appearance: none; width: 130px; background: rgba(255,255,255,0.08); height: 5px; border-radius: 10px; outline: none; }
+        input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; cursor: pointer; }
+
+        #clearBtn {
+            background: rgba(255, 40, 90, 0.12);
+            border: 1px solid rgba(255, 40, 90, 0.25);
+            color: #ff4070; padding: 11px 26px; border-radius: 100px;
+            cursor: pointer; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px;
+            transition: all 0.3s ease;
+        }
+        #clearBtn:hover { background: #ff285a; color: #fff; box-shadow: 0 0 30px rgba(255, 40, 90, 0.45); }
+    </style>
+</head>
+<body>
+
+    <div id="workspace">
+        <div id="hud">
+            <div id="status-dot" class="status-dot"></div>
+            <div class="hud-meta">
+                <span class="hud-title">Engine Mode</span>
+                <span id="status-text" class="hud-value">Booting...</span>
+            </div>
+        </div>
+
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="paintCanvas"></canvas>
+        <canvas id="uiCanvas"></canvas>
+
+        <div id="dock">
+            <div class="control-item">
+                <label>Glow Spectrum</label>
+                <div class="color-selector">
+                    <input type="color" id="colorPicker" value="#00ffff">
+                </div>
+            </div>
+            <div class="control-item">
+                <label>Fluid Width</label>
+                <input type="range" id="thickness" min="4" max="45" value="12">
+            </div>
+            <button id="clearBtn">Flush Space</button>
+        </div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const paintCanvas = document.getElementById('paintCanvas');
+        const paintCtx = paintCanvas.getContext('2d');
+        const uiCanvas = document.getElementById('uiCanvas');
+        const uiCtx = uiCanvas.getContext('2d');
+        
+        const colorPicker = document.getElementById('colorPicker');
+        const thicknessSlider = document.getElementById('thickness');
+        const clearBtn = document.getElementById('clearBtn');
+        const statusText = document.getElementById('status-text');
+        const statusDot = document.getElementById('status-dot');
+
+        let strokes = []; 
+        let currentStrokePoints = [];
+        
+        let selectedStroke = null;
+        let dragOffsetX = 0;
+        let dragOffsetY = 0;
+
+        // Smart Hysteresis & Dropping Buffer
+        let grabCounter = 0;
+        const GRAB_RELEASE_THRESHOLD = 5; // Frames to wait before intentionally dropping a line
+
+        // Advanced Dual-Filter Core Memory
+        let sX = null, bX = 0, sY = null, bY = 0;
+        const alphaDraw = 0.32; // Snappy responsiveness for drawing
+        const alphaGrab = 0.15; // Enhanced, ultra-smooth dampening factor specifically for grabbing objects
+        const beta = 0.18;
+
+        function resizeWorkspace() {
+            paintCanvas.width = window.innerWidth;
+            paintCanvas.height = window.innerHeight;
+            uiCanvas.width = window.innerWidth;
+            uiCanvas.height = window.innerHeight;
+            redrawAllStrokes();
+        }
+        window.addEventListener('resize', resizeWorkspace);
+        resizeWorkspace();
+
+        function applyNeonStyle(ctx, color, width, isSelected = false) {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = width;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.shadowColor = color;
+            ctx.shadowBlur = isSelected ? parseFloat(width) * 2.5 : parseFloat(width) * 1.6;
+            if (isSelected) ctx.lineWidth = parseFloat(width) + 6; 
+        }
+
+        function removeNeonStyle(ctx) {
+            ctx.shadowBlur = 0;
+        }
+
+        function redrawAllStrokes() {
+            paintCtx.clearRect(0, 0, paintCanvas.width, paintCanvas.height);
+            strokes.forEach(stroke => {
+                if (stroke.points.length < 2) return;
+                paintCtx.beginPath();
+                paintCtx.moveTo(stroke.points[0].x, stroke.points[0].y);
+                for (let i = 1; i < stroke.points.length; i++) {
+                    paintCtx.lineTo(stroke.points[i].x, stroke.points[i].y);
+                }
+                applyNeonStyle(paintCtx, stroke.color, stroke.width, stroke === selectedStroke);
+                paintCtx.stroke();
+                removeNeonStyle(paintCtx);
+            });
+        }
+
+        function getDistanceToSegment(p, p1, p2) {
+            const A = p.x - p1.x; const B = p.y - p1.y;
+            const C = p2.x - p1.x; const D = p2.y - p1.y;
+            const dot = A * C + B * D;
+            const len_sq = C * C + D * D;
+            let param = -1;
+            if (len_sq !== 0) param = dot / len_sq;
+
+            let xx, yy;
+            if (param < 0) { xx = p1.x; yy = p1.y; }
+            else if (param > 1) { xx = p2.x; yy = p2.y; }
+            else { xx = p1.x + param * C; yy = p1.y + param * D; }
+
+            return Math.hypot(p.x - xx, p.y - yy);
+        }
+
+        function findStrokeAt(pos) {
+            for (let i = strokes.length - 1; i >= 0; i--) {
+                const stroke = strokes[i];
+                for (let j = 0; j < stroke.points.length - 1; j++) {
+                    const distance = getDistanceToSegment(pos, stroke.points[j], stroke.points[j+1]);
+                    // Generous bounding-box detection (makes it easier to grab narrow strokes)
+                    if (distance < Math.max(parseFloat(stroke.width), 45)) return stroke;
+                }
+            }
+            return null;
+        }
+
+        clearBtn.addEventListener('click', () => {
+            strokes = []; selectedStroke = null; redrawAllStrokes();
+        });
+
+        function onResults(results) {
+            uiCtx.clearRect(0, 0, uiCanvas.width, uiCanvas.height);
+
+            if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+                statusText.innerText = "Searching Hand...";
+                statusDot.style.background = "#555";
+                statusDot.style.boxShadow = "none";
+                sX = null; sY = null;
+                if (currentStrokePoints.length > 0) {
+                    strokes.push({ points: currentStrokePoints, color: colorPicker.value, width: thicknessSlider.value });
+                    currentStrokePoints = [];
+                }
+                selectedStroke = null;
+                grabCounter = 0;
+                return;
+            }
+
+            const landmarks = results.multiHandLandmarks[0];
+            const thumbTip = landmarks[4];
+            const indexTip = landmarks[8];
+            const middleTip = landmarks[12];
+            const ringTip = landmarks[16];
+
+            // Gesture Analysis Logic
+            const isIndexUp  = indexTip.y  < landmarks[6].y;
+            const isMiddleUp = middleTip.y < landmarks[10].y;
+            const isRingUp   = ringTip.y   < landmarks[14].y;
+
+            const pinchDistance = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y, indexTip.z - thumbTip.z);
+            
+            // Dynamic threshold adjustments: Be slightly more forgiving if already holding an item
+            const pinchThreshold = (selectedStroke) ? 0.055 : 0.045;
+            const isPinching = pinchDistance < pinchThreshold;
+
+            let state = "PAUSE";
+            if (isIndexUp && isMiddleUp && isRingUp) {
+                state = "ERASE";
+            } else if (isPinching) {
+                state = "GRAB";
+            } else if (isIndexUp && !isMiddleUp) {
+                state = "DRAW";
+            }
+
+            // Smart Grab Continuity State Buffer
+            if (state === "GRAB") {
+                grabCounter = GRAB_RELEASE_THRESHOLD; // Reset safety frame buffer
+            } else if (selectedStroke && grabCounter > 0) {
+                state = "GRAB"; // Force override state to maintain grip despite frame dropouts
+                grabCounter--;
+            }
+
+            // Dynamic Signal Routing & Adaptive Damping Filters
+            let targetRawX, targetRawY, currentAlpha;
+            if (state === "GRAB") {
+                // Tracking coordinates lock precisely to pinch midpoint to eliminate sliding artifacts
+                targetRawX = ((indexTip.x + thumbTip.x) / 2) * paintCanvas.width;
+                targetRawY = ((indexTip.y + thumbTip.y) / 2) * paintCanvas.height;
+                currentAlpha = alphaGrab; // Apply thick smoothing factor to isolate jitter
+            } else {
+                targetRawX = indexTip.x * paintCanvas.width;
+                targetRawY = indexTip.y * paintCanvas.height;
+                currentAlpha = alphaDraw; // Snappy response for agile line drawing
+            }
+
+            // Execute Signal Smoothing
+            if (sX === null || sY === null) {
+                sX = targetRawX; sY = targetRawY; bX = 0; bY = 0;
+            } else {
+                const prevSX = sX; const prevSY = sY;
+                sX = currentAlpha * targetRawX + (1 - currentAlpha) * (sX + bX);
+                sY = currentAlpha * targetRawY + (1 - currentAlpha) * (sY + bY);
+                bX = beta * (sX - prevSX) + (1 - beta) * bX;
+                bY = beta * (sY - prevSY) + (1 - beta) * bY;
+            }
+            const smoothX = sX;
+            const smoothY = sY;
+
+            // App State Machine Router
+            if (state === "DRAW") {
+                if (selectedStroke) selectedStroke = null;
+
+                statusText.innerText = "Sculpting";
+                const currentBrushColor = colorPicker.value;
+                statusText.style.color = currentBrushColor;
+                statusDot.style.background = currentBrushColor;
+                statusDot.style.boxShadow = `0 0 15px ${currentBrushColor}`;
+
+                currentStrokePoints.push({ x: smoothX, y: smoothY });
+
+                if (currentStrokePoints.length > 1) {
+                    paintCtx.beginPath();
+                    paintCtx.moveTo(currentStrokePoints[currentStrokePoints.length - 2].x, currentStrokePoints[currentStrokePoints.length - 2].y);
+                    paintCtx.lineTo(smoothX, smoothY);
+                    applyNeonStyle(paintCtx, currentBrushColor, thicknessSlider.value, false);
+                    paintCtx.stroke();
+                    removeNeonStyle(paintCtx);
+                }
+
+                uiCtx.beginPath();
+                uiCtx.arc(smoothX, smoothY, parseInt(thicknessSlider.value)/2 + 4, 0, 2 * Math.PI);
+                uiCtx.strokeStyle = 'rgba(255,255,255,0.85)';
+                uiCtx.lineWidth = 2;
+                uiCtx.stroke();
+
+            } else if (state === "GRAB") {
+                if (currentStrokePoints.length > 0) {
+                    strokes.push({ points: currentStrokePoints, color: colorPicker.value, width: thicknessSlider.value });
+                    currentStrokePoints = [];
+                }
+
+                if (!selectedStroke) {
+                    selectedStroke = findStrokeAt({ x: smoothX, y: smoothY });
+                    if (selectedStroke) {
+                        dragOffsetX = smoothX;
+                        dragOffsetY = smoothY;
+                    }
+                }
+
+                if (selectedStroke) {
+                    statusText.innerText = "Holding Line";
+                    statusText.style.color = "#00ff88";
+                    statusDot.style.background = "#00ff88";
+                    statusDot.style.boxShadow = "0 0 15px #00ff88";
+
+                    const dx = smoothX - dragOffsetX;
+                    const dy = smoothY - dragOffsetY;
+
+                    // Apply calculated relative offsets across vectors smoothly
+                    selectedStroke.points.forEach(p => { p.x += dx; p.y += dy; });
+                    dragOffsetX = smoothX; dragOffsetY = smoothY;
+                    
+                    redrawAllStrokes();
+
+                    // Modern Dynamic Drag Reticle
+                    uiCtx.beginPath();
+                    uiCtx.arc(smoothX, smoothY, 24, 0, 2 * Math.PI);
+                    uiCtx.fillStyle = 'rgba(0, 255, 136, 0.15)';
+                    uiCtx.fill();
+                    uiCtx.strokeStyle = '#00ff88';
+                    uiCtx.lineWidth = 2;
+                    uiCtx.setLineDash([4, 4]); // Animated-style dashboard borders
+                    uiCtx.stroke();
+                    uiCtx.setLineDash([]); // Reset line formatting
+                } else {
+                    statusText.innerText = "Pinching Space";
+                    statusText.style.color = "#ffffff";
+                    uiCtx.beginPath();
+                    uiCtx.arc(smoothX, smoothY, 8, 0, 2 * Math.PI);
+                    uiCtx.strokeStyle = 'rgba(255,255,255,0.5)';
+                    uiCtx.lineWidth = 2;
+                    uiCtx.stroke();
+                }
+
+            } else if (state === "ERASE") {
+                statusText.innerText = "Slicing Space";
+                statusText.style.color = "#ff285a";
+                statusDot.style.background = "#ff285a";
+                statusDot.style.boxShadow = "0 0 15px #ff285a";
+
+                const eraserRadius = 45;
+                uiCtx.beginPath();
+                uiCtx.arc(smoothX, smoothY, eraserRadius, 0, 2 * Math.PI);
+                uiCtx.strokeStyle = 'rgba(255, 40, 90, 0.5)';
+                uiCtx.lineWidth = 2;
+                uiCtx.stroke();
+                uiCtx.fillStyle = 'rgba(255, 40, 90, 0.04)';
+                uiCtx.fill();
+
+                if (currentStrokePoints.length > 0) {
+                    strokes.push({ points: currentStrokePoints, color: colorPicker.value, width: thicknessSlider.value });
+                    currentStrokePoints = [];
+                }
+                selectedStroke = null;
+
+                let newStrokesCollection = [];
+                const eraserPos = { x: smoothX, y: smoothY };
+
+                strokes.forEach(stroke => {
+                    let currentSegment = [];
+                    for (let i = 0; i < stroke.points.length; i++) {
+                        const pt = stroke.points[i];
+                        if (Math.hypot(pt.x - eraserPos.x, pt.y - eraserPos.y) > eraserRadius) {
+                            currentSegment.push(pt);
+                        } else {
+                            if (currentSegment.length >= 2) {
+                                newStrokesCollection.push({ points: currentSegment, color: stroke.color, width: stroke.width });
+                            }
+                            currentSegment = [];
+                        }
+                    }
+                    if (currentSegment.length >= 2) {
+                        newStrokesCollection.push({ points: currentSegment, color: stroke.color, width: stroke.width });
+                    }
+                });
+
+                strokes = newStrokesCollection;
+                redrawAllStrokes();
+
+            } else { // --- STANDBY ---
+                statusText.innerText = "Standby";
+                statusText.style.color = "#ffcc00";
+                statusDot.style.background = "#ffcc00";
+                statusDot.style.boxShadow = "0 0 15px #ffcc00";
+
+                uiCtx.beginPath();
+                uiCtx.arc(smoothX, smoothY, 5, 0, 2 * Math.PI);
+                uiCtx.fillStyle = "rgba(255, 204, 0, 0.8)";
+                uiCtx.fill();
+
+                if (currentStrokePoints.length > 0) {
+                    strokes.push({ points: currentStrokePoints, color: colorPicker.value, width: thicknessSlider.value });
+                    currentStrokePoints = [];
+                }
+                selectedStroke = null;
+            }
+        }
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.82,
+            minTrackingConfidence: 0.82
+        });
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({ image: videoElement }); },
+            width: 1280,
+            height: 720
+        });
+        
+        camera.start().then(() => {
+            statusText.innerText = "Ready";
+            statusText.style.color = "#00ffcc";
+            statusDot.style.background = "#00ffcc";
+            statusDot.style.boxShadow = "0 0 15px #00ffcc";
+        });
+    </script>
+</body>
+</html>
